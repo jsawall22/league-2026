@@ -1312,6 +1312,7 @@ footer p{font-family:var(--mono);font-size:11.5px;color:var(--graphite);margin-t
           <li>Touchdown run scores 6.</li>
           <li>Touchdown pass scores 3 for the passer and 3 for the receiver.</li>
           <li>Kicks are scored accordingly.</li>
+          <li>Two-point conversions: a successful run scores 2 for the rusher. A successful pass scores 1 for the passer and 1 for the receiver.</li>
           <li>Passing yards, in 20-yard steps:
             <div class="scale">260–279 = 1 &middot; 280–299 = 2 &middot; 300–319 = 3<br>320–339 = 4 &middot; 340–359 = 5 &middot; 360–379 = 6<br>380–399 = 7 &middot; and so on <span class="scribble">460–479 = 11</span></div>
           </li>
@@ -1349,7 +1350,6 @@ footer p{font-family:var(--mono);font-size:11.5px;color:var(--graphite);margin-t
       <p>The league sheet doesn't spell these out, so the feed makes a call. Change them at the top of the script (<code>HOUSE</code>) or just overwrite the number on the sheet — a typed number always beats the feed.</p>
       <p><b>Kicks are scored accordingly</b> → field goal 3, extra point 1. Nothing extra for distance.<br>
       <b>Safety</b> → 2 to the defense, on top of the turnover and yardage lines.<br>
-      <b>Two-point conversions</b> → 2 to the scorer; a two-point pass is 1 to the passer and 1 to the receiver.<br>
       <b>Interceptions and lost fumbles by your own players</b> → no penalty. The sheet lists no negative, so none is applied.<br>
       <b>Rushing and receiving yards</b> → scored on separate ladders, then added. A back with 70 rushing and 70 receiving gets 1 + 1, not the 3 he'd get if you pooled 140 yards.<br>
       <b>Passing yards under 260</b> → 0. The ladder starts at 260.<br>
@@ -1760,6 +1760,63 @@ const ESPN = (() => {
       });
     });
 
+    /* ---- two-point conversions ----
+       ESPN does not carry these as box-score columns, so they are read off the
+       scoring plays. A conversion is described in the play text, e.g.
+       "... Smith pass to Jones for Two-Point Conversion". We match the names
+       against players we have already parsed, so a mis-read attributes nothing
+       rather than crediting the wrong man. */
+    const twoPtFound = [];
+    (json.scoringPlays || []).forEach(sp=>{
+      const txt = String(sp.text || "");
+      if(!/two[\s-]?point/i.test(txt)) return;
+
+      /* The conversion is usually a clause inside the touchdown's description,
+         e.g. "Gibbs 4 Yd Run (Goff pass to St. Brown for Two-Point Conversion)".
+         Isolate that clause first — scanning the whole sentence would credit
+         whoever scored the touchdown. */
+      let clause = txt;
+      const paren = txt.match(/\(([^)]*two[\s-]?point[^)]*)\)/i);
+      if(paren) clause = paren[1];
+      else {
+        const part = txt.split(/[.;]/).find(x=>/two[\s-]?point/i.test(x));
+        if(part) clause = part;
+      }
+
+      if(/\b(fails?|failed|no\s?good|unsuccessful|intercepted?|incomplete)\b/i.test(clause)) return;
+
+      /* names mentioned in that clause, in the order they appear */
+      const named = [];
+      const seen = new Set();
+      const lower = clause.toLowerCase();
+      Object.keys(out.players).forEach(key=>{
+        const nm = String(out.players[key].name || "");
+        if(!nm) return;
+        let idx = lower.indexOf(nm.toLowerCase());
+        if(idx < 0){
+          const parts = nm.split(" ");
+          if(parts.length >= 2){
+            const abbr = (parts[0][0] + "." + parts[parts.length-1]).toLowerCase();
+            idx = lower.indexOf(abbr);
+          }
+        }
+        if(idx > -1 && !seen.has(key)){ seen.add(key); named.push({ key, idx, nm }); }
+      });
+      if(!named.length) return;
+      named.sort((a,b)=>a.idx-b.idx);
+
+      const isPass = /\bpass(es|ed)?\b/i.test(clause);
+      if(isPass && named.length >= 2){
+        out.players[named[0].key].twoPtPass = (out.players[named[0].key].twoPtPass || 0) + 1;
+        out.players[named[1].key].twoPtRec  = (out.players[named[1].key].twoPtRec  || 0) + 1;
+        twoPtFound.push(named[0].nm + " to " + named[1].nm);
+      } else if(!isPass){
+        out.players[named[0].key].twoPtRun = (out.players[named[0].key].twoPtRun || 0) + 1;
+        twoPtFound.push(named[0].nm + " run");
+      }
+    });
+    out.twoPt = twoPtFound;
+
     /* ---- team defences ---- */
     const teams = box.teams || [];
     if (teams.length === 2){
@@ -1961,9 +2018,11 @@ function feedStatText(player){
     return `${l.fgMade}/${l.fgAtt} FG · ${l.xpMade}/${l.xpAtt} XP`;
   }
   const bits = [];
+  const two = (l.twoPtRun || 0) + (l.twoPtPass || 0) + (l.twoPtRec || 0);
   if (l.passYds || l.passTD) bits.push(`${l.passYds} pass${l.passTD ? ", " + l.passTD + " TD" : ""}`);
   if (l.rushYds || l.rushTD) bits.push(`${l.rushYds} rush${l.rushTD ? ", " + l.rushTD + " TD" : ""}`);
   if (l.rec || l.recYds || l.recTD) bits.push(`${l.rec} rec, ${l.recYds} yds${l.recTD ? ", " + l.recTD + " TD" : ""}`);
+  if (two) bits.push(two + " two-pt");
   return bits.join(" · ");
 }
 
