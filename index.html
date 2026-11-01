@@ -1714,6 +1714,9 @@ const ESPN = (() => {
           const st = row.stats || [];
           const p = out.players[key] || (out.players[key] = {
             name: a.displayName || a.fullName, team: abbr, espnId: a.id,
+            /* ESPN labels each athlete, which is the only way to tell a tight
+               end from a wide receiver — both appear under "receiving". */
+            pos: (a.position && (a.position.abbreviation || a.position.name)) || "",
             passYds:0, passTD:0, intThrown:0,
             rushYds:0, rushTD:0,
             recYds:0, recTD:0, rec:0,
@@ -1721,6 +1724,7 @@ const ESPN = (() => {
             fumLost:0, state, detail
           });
           p.state = state; p.detail = detail; p.team = abbr;
+          if(!p.pos && a.position) p.pos = a.position.abbreviation || a.position.name || "";
 
           switch (group.name){
             case "passing":
@@ -2122,16 +2126,17 @@ async function pullFeed(week, manual){
     if(isEditing()) paintFeedValues();
     else renderMatchups();
     renderCardOnly();
-    if(!isEditing()) renderRoster();   // never redraw a field being typed in
+    if(!isEditing())renderRoster();   // never redraw a field being typed in
   }
 }
 
 /* ---------- backfill: walk the season and bank every week ---------- */
 let capturing = false;
-async function captureSeason(){
+async function captureSeason(onProgress){
   if(capturing || Feed.busy) return;
   capturing = true;
   const btn = document.getElementById("seasonPull");
+  const say = t => { if(btn) btn.textContent = t; if(onProgress) onProgress(t); };
   const back = matchWeek;
   let banked = 0, skipped = 0;
 
@@ -2140,7 +2145,7 @@ async function captureSeason(){
     /* A finished week is only settled if it was banked against today's rosters.
        A mid-season pickup needs his earlier weeks fetched too. */
     if(weekDone[w] && weekRoster[w] === sig){ skipped++; continue; }
-    if(btn) btn.textContent = "Reading week " + w + "…";
+    say("Reading week " + w + "…");
     await pullFeed(w, true);
     if(Feed.status === "error") break;
     const games = Feed.games || [];
@@ -2151,7 +2156,7 @@ async function captureSeason(){
   }
 
   capturing = false;
-  if(btn) btn.textContent = "Bank season to date";
+  say("Bank season to date");
   Feed.week = back;
   await pullFeed(back, true);
   note(banked
@@ -3219,8 +3224,7 @@ function captureWeek(w){
       delete rec[pkey(p)];
       any = true;
     }
-  }));
-  const games = Feed.games || [];
+  }));  const games = Feed.games || [];
   const played = games.filter(e => e.state !== "pre");
   if(played.length && played.every(e => e.state === "post") && games.every(e => e.state !== "in")){
     weekDone[w] = true;
@@ -4047,12 +4051,22 @@ function slotCells(w, t, s){
   const L = lineupOf(w, t), P = ptsOf(w, t);
   const chosen = L[s.key] || "";
   const taken = Object.keys(L).filter(k=>k!==s.key).map(k=>L[k]);
+  /* A man whose game has kicked off cannot be written in — otherwise you could
+     watch him score and then start him. He stays listed, marked and
+     unselectable, so it is clear why he is unavailable rather than looking
+     like he has vanished. The one already in the slot always stays selectable
+     so the dropdown can show him. */
   const opts = toPlayers(TEAMS[t])
     .filter(p => s.takes.includes(p.pos))
     .sort((x,y)=>x.pick-y.pick)
-    .map(p => '<option value="'+esc(p.name)+'"' + (p.name===chosen?" selected":"") +
-              (taken.includes(p.name)?" disabled":"") + '>' + esc(p.name) + ' — ' + esc(p.team) +
-              (p.bye===w?" (BYE)":"") + '</option>').join("");
+    .map(p => {
+      const isChosen = p.name === chosen;
+      const started  = !isChosen && playerLocked(p, w);
+      const blocked  = taken.includes(p.name) || started;
+      return '<option value="'+esc(p.name)+'"' + (isChosen?" selected":"") +
+             (blocked?" disabled":"") + '>' + esc(p.name) + ' — ' + esc(p.team) +
+             (p.bye===w?" (BYE)":"") + (started?" — playing":"") + '</option>';
+    }).join("");
   const chosenPlayer = chosen ? playerByName(t, chosen) : null;
   const onBye = chosenPlayer && chosenPlayer.bye === w;
   const src = chosen ? cellSource(w, t, s.key) : "";
@@ -4191,6 +4205,20 @@ function renderMatchups(){
     sel.addEventListener("change",()=>{
       const t = +sel.dataset.team, k = sel.dataset.slot;
       const L = lineupOf(w, t);
+
+      /* second line of defence: the option is disabled, but a keyboard or a
+         stale page could still get here. Refuse anyone already playing. */
+      if(sel.value){
+        const pl = playerByName(t, sel.value);
+        if(pl && sel.value !== L[k] && playerLocked(pl, w)){
+          sel.value = L[k] || "";
+          flashStatus(sel.value
+            ? "His game has already started — the lineup stands."
+            : "That game has already started, so he cannot be added now.");
+          return;
+        }
+      }
+
       if(sel.value) L[k] = sel.value; else delete L[k];
       /* changing the starter clears whatever was in the points box */
       delete ptsOf(w, t)[k];
