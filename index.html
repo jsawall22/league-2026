@@ -611,6 +611,16 @@ select.week{
 .slot-row.locked .slot-key{background:var(--tint-slate);color:var(--graphite)}
 .slot-row.locked .slot-fill{cursor:not-allowed;opacity:.82}
 .slot-row.locked .written{color:var(--graphite)}
+.written.gone{color:var(--graphite)}
+.writein{display:flex;gap:5px;align-items:center;padding:4px 6px;flex-wrap:wrap}
+.fld.wi-name{flex:1;min-width:120px;font-size:13px;padding:5px 7px}
+.tiny.wi-ok{background:var(--ink);border-color:var(--ink);color:var(--paper)}
+@media (max-width:719px){ .fld.wi-name{flex-basis:100%;font-size:16px} }
+.gone-flag{
+  display:inline-block;font-family:var(--mono);font-size:9px;letter-spacing:.12em;
+  text-transform:uppercase;color:var(--margin);border:1px solid var(--margin);
+  padding:1px 4px;margin-left:6px;vertical-align:middle;
+}
 .lockmark{font-size:9px;margin-left:5px;opacity:.75}
 .pool-item.locked{opacity:.4}
 .pool-item.locked .tm{color:var(--margin)}
@@ -2201,8 +2211,8 @@ function loadCardFromStore(){
   const L = lineupOf(week, teamIndex);
   card = {};
   Object.keys(L).forEach(k=>{
-    const p = playerByName(teamIndex, L[k]);
-    if(p) card[k] = p;
+    /* keep a stand-in for anyone since dropped, so pushCard cannot wipe him */
+    card[k] = playerOrGhost(teamIndex, L[k]);
   });
 }
 function pushCard(){
@@ -2661,6 +2671,7 @@ function note(msg, bad){
 /* drop any lineup entry pointing at a player who is no longer rostered */
 function purgeOrphanPoints(){
   Object.keys(pts).forEach(w=>{
+    if(weekIsHistory(w)) return;
     Object.keys(pts[w] || {}).forEach(t=>{
       Object.keys(pts[w][t]).forEach(k=>{
         if(!(lineups[w] && lineups[w][t] && lineups[w][t][k])){
@@ -2672,8 +2683,27 @@ function purgeOrphanPoints(){
   });
 }
 
+/* A week that has been played is history. Once its games are done — or the
+   season has simply moved past it — nothing about today's rosters may change
+   what was started or what it scored. Dropping a man in week 13 must not erase
+   him from week 4. */
+function weekIsHistory(w){
+  const n = Number(w);
+  if(weekDone[n]) return true;
+  if(currentNflWeek && n < currentNflWeek) return true;
+  return false;
+}
+
+/* The roster no longer holds him, but a past lineup still names him. Hand back
+   a stand-in so his row renders and, crucially, is never silently dropped. */
+function playerOrGhost(t, name){
+  return playerByName(t, name) ||
+         { name, team:"", pos:"", bye:0, pick:999, ghost:true };
+}
+
 function purgeLineups(){
   Object.keys(lineups).forEach(w=>{
+    if(weekIsHistory(w)) return;              // settled — leave it exactly as played
     Object.keys(lineups[w]).forEach(t=>{
       const roster = TEAMS[t]?.roster || [];
       const onRoster = new Set(roster.map(r=>r[0]));
@@ -2699,6 +2729,9 @@ function purgeLineups(){
     });
   });
 }
+
+/* the slot currently being written into by hand, as "week:team:slot" */
+let writingCell = null;
 
 let rosterPullTimer = null;
 function afterRosterChange(){
@@ -3512,6 +3545,10 @@ function playerLocked(p, w){
 }
 
 function slotLocked(w, t, slotKey){
+  /* A played week is closed. Unlocking scores is the commissioner's repair
+     mode, and that is the only thing that reopens it — for putting back a
+     lineup an earlier version of this page wrongly erased. */
+  if(weekIsHistory(w) && !scoresUnlocked) return true;
   if(!locksOn) return false;
   const nm = lineupOf(w, t)[slotKey];
   if(!nm) return false;                      // an empty line stays open
@@ -3588,7 +3625,8 @@ function renderCardOnly(){
       const kick = g ? kickText(g) : "";
       const oppCls = !g ? "unk" : (g.bye ? "bye" :
         (g.state === "in" ? "live" : (g.state === "post" ? "done" : "")));
-      inner = `<span class="written ${justWritten===s.key?"fresh":""}">${esc(p.name)}</span>
+      inner = `<span class="written ${justWritten===s.key?"fresh":""}${p.ghost?" gone":""}">${esc(p.name)}</span>
+        ${p.ghost ? `<span class="gone-flag">no longer rostered</span>` : ""}
         ${onBye ? `<span class="bye-flag">bye!</span>` : ""}
         <span class="written-meta">
           <span class="wm-team">${esc(p.team)} &middot; ${p.pos}</span>
@@ -3617,7 +3655,9 @@ function renderCardOnly(){
     b.addEventListener("click",()=>{
       const k = b.dataset.slot;
       if(b.dataset.locked === "true"){
-        flashStatus("That line is locked — his game has already started.");
+        flashStatus(weekIsHistory(week)
+          ? "Week " + week + " has been played — that lineup stands."
+          : "That line is locked — his game has already started.");
         return;
       }
       if(card[k] && activeSlot === k){ delete card[k]; }
@@ -4056,7 +4096,14 @@ function slotCells(w, t, s){
      unselectable, so it is clear why he is unavailable rather than looking
      like he has vanished. The one already in the slot always stays selectable
      so the dropdown can show him. */
-  const opts = toPlayers(TEAMS[t])
+  /* A past lineup can name someone since dropped. He is not in the roster any
+     more, so add him explicitly or the dropdown would show an empty box and
+     the next change would quietly rewrite what was played. */
+  const stillOn = toPlayers(TEAMS[t]).some(p => p.name === chosen);
+  const ghostOpt = (chosen && !stillOn)
+    ? '<option value="'+esc(chosen)+'" selected>' + esc(chosen) + ' — no longer rostered</option>'
+    : "";
+  const opts = ghostOpt + toPlayers(TEAMS[t])
     .filter(p => s.takes.includes(p.pos))
     .sort((x,y)=>x.pick-y.pick)
     .map(p => {
@@ -4081,13 +4128,38 @@ function slotCells(w, t, s){
         (cellSource(w,t,s.key)==="live" ? " live" : "") + '">' + esc(txt) + '</span>';
   }
 
+  const settledWeek = weekIsHistory(w);
   const lk = slotLocked(w, t, s.key);
+  const cellId = w + ":" + t + ":" + s.key;
+
+  /* With scores unlocked the commissioner can type a name straight in, for
+     putting back a starter who is no longer on the roster. */
+  if(writingCell === cellId){
+    return {
+      select: '<span class="writein">' +
+        '<input class="fld wi-name" type="text" data-wi="' + esc(cellId) + '" ' +
+        'value="' + esc(chosen) + '" placeholder="Player or defence" ' +
+        'aria-label="Write in a name for ' + s.label + '">' +
+        '<button class="tiny wi-ok" data-wi-ok="' + esc(cellId) + '">Save</button>' +
+        '<button class="tiny" data-wi-no="1">Cancel</button></span>',
+      /* keep the points box live so a name and its score go in together */
+      input: '<input class="pt-in" type="number" step="0.5" inputmode="decimal" ' +
+             'data-team="' + t + '" data-slot="' + s.key + '" ' +
+             'value="' + (P[s.key] ?? "") + '" aria-label="Points for ' + s.label + '">'
+    };
+  }
+
+  const writeOpt = scoresUnlocked
+    ? '<option value="__write__">&#9998; Write in a name…</option>' : "";
+
   return {
     select: '<select class="pick-sel' + (chosen?" filled":"") + (onBye?" bye":"") +
             (lk?" locked":"") + '" data-team="'+t+'" data-slot="'+s.key+'"' +
-            (lk?' disabled title="Locked — his game has started"':"") +
+            (lk?' disabled title="' + (settledWeek
+                 ? "This week has been played — the lineup stands"
+                 : "Locked — his game has started") + '"':"") +
             ' aria-label="'+s.label+' starter'+(lk?", locked":"")+'">' +
-            '<option value="">—</option>' + opts + '</select>' + statLine,
+            '<option value="">—</option>' + opts + writeOpt + '</select>' + statLine,
     input:  '<input class="pt-in' + inCls + ((scoresUnlocked && chosen) ? "" : " sealed") +
             '" type="number" step="0.5" inputmode="decimal" ' +
             ((scoresUnlocked && chosen) ? ""
@@ -4201,10 +4273,43 @@ function renderMatchups(){
 
   document.getElementById("matchList").innerHTML = games.map(sheetHTML).join("");
 
+  /* --- writing a name in by hand --- */
+  document.querySelectorAll("[data-wi]").forEach(inp=>{
+    const commit = ()=>{
+      const [, ts, k] = inp.dataset.wi.split(":");
+      const t = +ts;
+      const L = lineupOf(w, t);
+      const nm = inp.value.trim();
+      if(nm) L[k] = nm; else delete L[k];
+      if(!nm){ delete ptsOf(w, t)[k]; delete manualOf(w, t)[k]; }
+      writingCell = null;
+      saveAll(t);
+      if(t === teamIndex && w === week){ loadCardFromStore(); renderCardOnly(); }
+      renderMatchups();
+      flashStatus(nm ? nm + " written into week " + w + "." : "Line cleared.");
+    };
+    inp.addEventListener("keydown", e=>{
+      if(e.key === "Enter"){ e.preventDefault(); commit(); }
+      if(e.key === "Escape"){ writingCell = null; renderMatchups(); }
+    });
+    const btn = document.querySelector('[data-wi-ok="' + CSS.escape(inp.dataset.wi) + '"]');
+    if(btn) btn.addEventListener("click", commit);
+    inp.focus();
+    inp.setSelectionRange(inp.value.length, inp.value.length);
+  });
+  document.querySelectorAll("[data-wi-no]").forEach(b=>
+    b.addEventListener("click", ()=>{ writingCell = null; renderMatchups(); }));
+
   document.querySelectorAll(".pick-sel").forEach(sel=>{
     sel.addEventListener("change",()=>{
       const t = +sel.dataset.team, k = sel.dataset.slot;
       const L = lineupOf(w, t);
+
+      if(sel.value === "__write__"){          // open the box, change nothing yet
+        writingCell = w + ":" + t + ":" + k;
+        renderMatchups();
+        return;
+      }
 
       /* second line of defence: the option is disabled, but a keyboard or a
          stale page could still get here. Refuse anyone already playing. */
