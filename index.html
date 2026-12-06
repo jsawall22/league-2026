@@ -2689,9 +2689,18 @@ function purgeOrphanPoints(){
    him from week 4. */
 function weekIsHistory(w){
   const n = Number(w);
-  if(weekDone[n]) return true;
-  if(currentNflWeek && n < currentNflWeek) return true;
-  return false;
+  if(currentNflWeek && n < currentNflWeek) return true;   // the season has moved past it
+  if(!weekDone[n]) return false;
+
+  /* An earlier version of this page could set weekDone after a single Thursday
+     game, and that flag is stored in the shared book. Where we have the week's
+     schedule, believe it over the flag. */
+  const map = schedule[schedKey(n)];
+  if(map){
+    const states = Object.keys(map).filter(k => k !== "__at").map(k => map[k].state);
+    if(states.length && states.some(st => st !== "post")) return false;
+  }
+  return true;
 }
 
 /* The roster no longer holds him, but a past lineup still names him. Hand back
@@ -3257,10 +3266,15 @@ function captureWeek(w){
       delete rec[pkey(p)];
       any = true;
     }
-  }));  const games = Feed.games || [];
-  const played = games.filter(e => e.state !== "pre");
-  if(played.length && played.every(e => e.state === "post") && games.every(e => e.state !== "in")){
-    weekDone[w] = true;
+  }));
+
+  /* A week is finished only when every one of its games is final. Counting
+     only the games that had kicked off marked the whole week done as soon as
+     Thursday night ended, which locked every lineup days early. */
+  const games = Feed.games || [];
+  if(games.length){
+    if(games.every(e => e.state === "post")) weekDone[w] = true;
+    else if(weekDone[w]){ delete weekDone[w]; any = true; }   // heal a wrong flag
   }
   if(any || weekDone[w]) saveStats();
   else if(!Object.keys(rec).length) delete playerWeeks[w];   // nothing to bank yet
