@@ -2671,7 +2671,7 @@ function note(msg, bad){
 /* drop any lineup entry pointing at a player who is no longer rostered */
 function purgeOrphanPoints(){
   Object.keys(pts).forEach(w=>{
-    if(weekIsHistory(w)) return;
+    if(!weekIsOpenForCleanup(w)) return;
     Object.keys(pts[w] || {}).forEach(t=>{
       Object.keys(pts[w][t]).forEach(k=>{
         if(!(lineups[w] && lineups[w][t] && lineups[w][t][k])){
@@ -2689,7 +2689,11 @@ function purgeOrphanPoints(){
    him from week 4. */
 function weekIsHistory(w){
   const n = Number(w);
-  if(currentNflWeek && n < currentNflWeek) return true;   // the season has moved past it
+  /* Until the current week is known we cannot tell past from present. Treat
+     everything as history: refusing an edit is recoverable, erasing is not. */
+  if(!currentNflWeek) return true;
+  if(n > currentNflWeek) return false;                    // still to come
+  if(n < currentNflWeek) return true;                     // the season moved past it
   if(!weekDone[n]) return false;
 
   /* An earlier version of this page could set weekDone after a single Thursday
@@ -2703,6 +2707,18 @@ function weekIsHistory(w){
   return true;
 }
 
+/* May a roster change clean this week's lineups? Only when we positively know
+   the week is still in play. Anything else — a past week, a finished week, or
+   simply not knowing which week it is — is left exactly as it was. This is
+   deliberately stricter than weekIsHistory: it guards deletion, so it fails
+   closed, and an unknown answer means "do not touch". */
+function weekIsOpenForCleanup(w){
+  const n = Number(w);
+  if(!currentNflWeek) return false;
+  if(n < currentNflWeek) return false;
+  return !weekIsHistory(n);
+}
+
 /* The roster no longer holds him, but a past lineup still names him. Hand back
    a stand-in so his row renders and, crucially, is never silently dropped. */
 function playerOrGhost(t, name){
@@ -2712,7 +2728,7 @@ function playerOrGhost(t, name){
 
 function purgeLineups(){
   Object.keys(lineups).forEach(w=>{
-    if(weekIsHistory(w)) return;              // settled — leave it exactly as played
+    if(!weekIsOpenForCleanup(w)) return;      // settled or unknown — leave it alone
     Object.keys(lineups[w]).forEach(t=>{
       const roster = TEAMS[t]?.roster || [];
       const onRoster = new Set(roster.map(r=>r[0]));
@@ -3334,11 +3350,13 @@ let currentNflWeek = null;
 const SEASON_OPENER = new Date(2026, 8, 9);   // 9 Sep 2026
 
 function estimateWeek(){
+  /* Always answer with a usable week. A null here would leave the page unable
+     to tell past from present, which now locks everything as a precaution. */
   const now = new Date();
-  if(now < SEASON_OPENER) return null;             // before the season starts
+  if(now < SEASON_OPENER) return 1;                // nothing has been played yet
   const days = Math.floor((now - SEASON_OPENER) / 86400000);
   const w = Math.floor(days / 7) + 1;
-  return (w >= 1 && w <= 17) ? w : null;
+  return Math.min(17, Math.max(1, w));
 }
 
 async function detectNflWeek(){
@@ -3562,7 +3580,14 @@ function slotLocked(w, t, slotKey){
   /* A played week is closed. Unlocking scores is the commissioner's repair
      mode, and that is the only thing that reopens it — for putting back a
      lineup an earlier version of this page wrongly erased. */
-  if(weekIsHistory(w) && !scoresUnlocked) return true;
+  if(weekIsHistory(w)){
+    if(!scoresUnlocked) return true;
+    /* Repair mode on a week already played: every game is long over, so the
+       kickoff rule would lock every line and leave nothing to put right.
+       Open them. On the week in play that rule still stands — unlocking
+       scores must never become a way to start a man whose game has begun. */
+    return false;
+  }
   if(!locksOn) return false;
   const nm = lineupOf(w, t)[slotKey];
   if(!nm) return false;                      // an empty line stays open
@@ -3822,8 +3847,12 @@ function applyFeedToSheet(){
       if(!p) return;
       const fp = feedPointsFor(p);
       if(!fp){
-        /* nothing in the box scores for him — clear anything the feed put
-           here earlier, so a stale number cannot sit on the sheet */
+        /* Nothing in the box scores for him. On the week in play that means a
+           stale number should go. On a week already played it means only that
+           we cannot see his line right now — a schedule not yet loaded reads
+           the same way — and a recorded result must never be thrown away on
+           the strength of a missing reading. */
+        if(weekIsHistory(w)) return;
         const gotData = Object.keys(Feed.players).length > 0 ||
                         Object.keys(Feed.defenses).length > 0;
         if(gotData && P[s.key] !== undefined){
