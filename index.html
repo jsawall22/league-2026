@@ -4139,6 +4139,11 @@ function slotCells(w, t, s){
      unselectable, so it is clear why he is unavailable rather than looking
      like he has vanished. The one already in the slot always stays selectable
      so the dropdown can show him. */
+  /* Repair mode on a week already played: every game finished long ago, so
+     the "already playing" rule would block every name and leave only the
+     write-in box. Offer the roster normally there. */
+  const repairing = weekIsHistory(w) && scoresUnlocked;
+
   /* A past lineup can name someone since dropped. He is not in the roster any
      more, so add him explicitly or the dropdown would show an empty box and
      the next change would quietly rewrite what was played. */
@@ -4151,7 +4156,7 @@ function slotCells(w, t, s){
     .sort((x,y)=>x.pick-y.pick)
     .map(p => {
       const isChosen = p.name === chosen;
-      const started  = !isChosen && playerLocked(p, w);
+      const started  = !isChosen && !repairing && playerLocked(p, w);
       const blocked  = taken.includes(p.name) || started;
       return '<option value="'+esc(p.name)+'"' + (isChosen?" selected":"") +
              (blocked?" disabled":"") + '>' + esc(p.name) + ' — ' + esc(p.team) +
@@ -4358,7 +4363,8 @@ function renderMatchups(){
          stale page could still get here. Refuse anyone already playing. */
       if(sel.value){
         const pl = playerByName(t, sel.value);
-        if(pl && sel.value !== L[k] && playerLocked(pl, w)){
+        const repair = weekIsHistory(w) && scoresUnlocked;
+        if(pl && !repair && sel.value !== L[k] && playerLocked(pl, w)){
           sel.value = L[k] || "";
           flashStatus(sel.value
             ? "His game has already started — the lineup stands."
