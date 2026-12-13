@@ -612,6 +612,23 @@ select.week{
 .slot-row.locked .slot-fill{cursor:not-allowed;opacity:.82}
 .slot-row.locked .written{color:var(--graphite)}
 .written.gone{color:var(--graphite)}
+.recbar{border:2px solid var(--pen);border-bottom:none;background:var(--tint-blue);padding:10px 14px}
+.rec-head{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+.fld.rec-name{min-width:170px;font-size:13px;padding:5px 7px}
+.rec-note{font-family:var(--mono);font-size:11px;line-height:1.8;color:var(--graphite);padding:8px 2px 0}
+.rec-note b{color:var(--ink)}
+table.rec{width:100%;border-collapse:collapse;font-size:12.5px;margin-top:8px;background:var(--paper-2)}
+table.rec th{font-family:var(--mono);font-size:9.5px;letter-spacing:.14em;text-transform:uppercase;
+  color:var(--graphite);text-align:left;font-weight:500;padding:5px 8px;border-bottom:1.5px solid var(--ink)}
+table.rec td{padding:5px 8px;border-bottom:1px solid var(--rule)}
+table.rec td.n{font-family:var(--display);font-weight:800;text-align:right;width:56px}
+@media (max-width:719px){ .fld.rec-name{flex:1 1 100%} }
+.rec-head2{border-top:1px solid var(--line);margin-top:10px;padding-top:10px}
+table.rec td .slotsel{width:100%;max-width:140px;font:inherit;padding:3px 4px;
+  border:1px solid var(--line);border-radius:6px;background:var(--card);color:inherit}
+table.rec td .namefix{width:100%;max-width:170px;font:inherit;padding:3px 5px;
+  border:1px solid var(--line);border-radius:6px;background:var(--card);color:inherit}
+.rec-orphan{font-size:11px;color:var(--warn);white-space:nowrap}
 .writein{display:flex;gap:5px;align-items:center;padding:4px 6px;flex-wrap:wrap}
 .fld.wi-name{flex:1;min-width:120px;font-size:13px;padding:5px 7px}
 .tiny.wi-ok{background:var(--ink);border-color:var(--ink);color:var(--paper)}
@@ -1259,6 +1276,7 @@ footer p{font-family:var(--mono);font-size:11.5px;color:var(--graphite);margin-t
         <span class="hint" id="matchHint">Type each team's points to record the result.</span>
         <span class="score-lock-wrap">
           <button class="mini" id="scoreLock" aria-pressed="true">Scores locked</button>
+          <button class="mini" id="recOpen" hidden>Recover deleted lines…</button>
           <span class="unlockbox" id="scoreGate" hidden>
             <input class="fld pw" id="scorePw" type="password" placeholder="Commissioner word"
                    autocomplete="off" aria-label="Commissioner word to edit scores">
@@ -1266,6 +1284,36 @@ footer p{font-family:var(--mono);font-size:11.5px;color:var(--graphite);margin-t
             <button class="mini" id="scoreCancel">Cancel</button>
           </span>
         </span>
+      </div>
+      <div class="recbar" id="recBar" hidden>
+        <div class="rec-head">
+          <span class="ctrl-label">Recover deleted lines</span>
+          <label class="srclabel">Team
+            <select class="srcsel" id="recTeam" aria-label="Team to recover"></select>
+          </label>
+          <label class="srclabel">Player
+            <input class="fld rec-name" id="recName" list="recNames"
+                   placeholder="Name as it was" aria-label="Player to recover">
+          </label>
+          <datalist id="recNames"></datalist>
+          <label class="srclabel">Slot
+            <select class="srcsel" id="recSlot" aria-label="Slot he filled"></select>
+          </label>
+          <button class="mini solid" id="recFind">Find his weeks</button>
+          <button class="mini" id="recClose">Close</button>
+        </div>
+        <div id="recOut"></div>
+        <div class="rec-head rec-head2">
+          <span class="ctrl-label">Or fill a whole week</span>
+          <label class="srclabel">Team
+            <select class="srcsel" id="recWTeam" aria-label="Team to fill"></select>
+          </label>
+          <label class="srclabel">Week
+            <select class="srcsel" id="recWeek" aria-label="Week to fill"></select>
+          </label>
+          <button class="mini solid" id="recWFind">Show that week&rsquo;s scores</button>
+        </div>
+        <div id="recWOut"></div>
       </div>
       <div id="matchList"></div>
     </div>
@@ -4736,9 +4784,254 @@ function showScoreGate(on){
 
 function paintScoreBtn(){
   const b = document.getElementById("scoreLock");
+  paintRecovery();
   b.textContent = scoresUnlocked ? "Scores OPEN" : "Scores locked";
   b.setAttribute("aria-pressed", !scoresUnlocked);
   b.classList.toggle("warnbtn", scoresUnlocked);
+}
+
+/* ============================================================
+   RECOVERING DELETED LINES
+   An earlier version of this page could erase a starter from weeks already
+   played, taking his points with him. The season ledger was never touched, so
+   what he scored each week is still on record — only the line he filled was
+   lost. This rebuilds those lines from the ledger. It writes into empty slots
+   only, so it can add back what went missing and never overwrite what stands.
+   ============================================================ */
+
+/* names the ledger has scored that nobody now rosters — the likely casualties */
+function orphanLedgerNames(){
+  const rostered = new Set();
+  TEAMS.forEach(t => t.roster.forEach(r => rostered.add(ESPN.normName(r[0]))));
+  const tally = {};
+  Object.keys(playerWeeks).forEach(w=>{
+    Object.keys(playerWeeks[w] || {}).forEach(k=>{
+      if(rostered.has(k)) return;
+      tally[k] = (tally[k] || 0) + 1;
+    });
+  });
+  return Object.entries(tally).sort((a,b)=> b[1] - a[1]);
+}
+
+/* which past weeks could take this man back in this slot? */
+function recoveryScan(t, name, slotKey){
+  const key = ESPN.normName(name);
+  const last = currentNflWeek ? currentNflWeek - 1 : 17;
+  const found = [], filled = [], noScore = [];
+  for(let w = 1; w <= last; w++){
+    const rec = playerWeeks[w];
+    const has = rec && rec[key] !== undefined;
+    const taken = !!lineupOf(w, t)[slotKey];
+    if(!has){ if(!taken) noScore.push(w); continue; }
+    if(taken){ filled.push(w); continue; }
+    found.push({ w, pts: rec[key] });
+  }
+  return { found, filled, noScore };
+}
+
+function renderRecovery(result, t, name, slotKey){
+  const out = document.getElementById("recOut");
+  if(!result){ out.innerHTML = ""; return; }
+  const { found, filled } = result;
+  if(!found.length){
+    out.innerHTML = '<p class="rec-note">Nothing to put back. ' +
+      (filled.length
+        ? 'That line is already filled in week' + (filled.length===1?" ":"s ") + filled.join(", ") + '.'
+        : 'The ledger has no scores for that name — check the spelling against the suggestions.') +
+      '</p>';
+    return;
+  }
+  const total = Math.round(found.reduce((a,x)=>a+x.pts,0) * 10) / 10;
+  out.innerHTML =
+    '<table class="rec"><thead><tr><th>Week</th><th>Slot</th><th>Player</th><th class="n">Pts</th></tr></thead><tbody>' +
+    found.map(x=>'<tr><td>' + x.w + '</td><td>' + esc(slotKey) + '</td><td>' + esc(name) +
+                 '</td><td class="n">' + x.pts + '</td></tr>').join("") +
+    '</tbody></table>' +
+    '<p class="rec-note"><b>' + found.length + ' line' + (found.length===1?"":"s") +
+    '</b> to put back, worth <b>' + total + '</b> points to ' + esc(TEAMS[t].owner) + '.' +
+    (filled.length ? ' Week' + (filled.length===1?" ":"s ") + filled.join(", ") +
+                     ' already had that line filled and will be left alone.' : "") +
+    '</p><button class="mini solid" id="recApply">Put these ' + found.length + ' back</button>';
+
+  document.getElementById("recApply").addEventListener("click", ()=>{
+    found.forEach(({w, pts:v})=>{
+      lineupOf(w, t)[slotKey] = name;
+      ptsOf(w, t)[slotKey] = v;
+      manualOf(w, t)[slotKey] = true;      // the commissioner's figure; the feed leaves it
+    });
+    saveAll(t);
+    renderMatchups();
+    out.innerHTML = '<p class="rec-note"><b>Restored ' + found.length + ' line' +
+      (found.length===1?"":"s") + '</b> for ' + esc(TEAMS[t].owner) +
+      '. Check the standings — results for those weeks have been worked out again.</p>';
+  });
+}
+
+/* a normalized ledger key read back as a name a person would recognise */
+const prettyName = k => String(k || "").replace(/\b[a-z]/g, c => c.toUpperCase());
+
+/* every name the ledger scored that week which could belong to this team:
+   the men on the roster now, plus the ones nobody rosters any more */
+function weekCandidates(t, w){
+  const rec = playerWeeks[w] || {};
+  const mine = new Map();
+  toPlayers(TEAMS[t]).forEach(p => mine.set(pkey(p), p));
+  const anyRoster = new Set();
+  TEAMS.forEach(tt => toPlayers(tt).forEach(p => anyRoster.add(pkey(p))));
+  const rows = [];
+  Object.keys(rec).forEach(k=>{
+    const p = mine.get(k);
+    if(p) rows.push({ name:p.name, pos:p.pos, tm:p.team, pts:rec[k], own:true });
+    else if(!anyRoster.has(k)) rows.push({ name:prettyName(k), pos:"", tm:"", pts:rec[k], own:false });
+  });
+  rows.sort((a,b)=> b.pts - a.pts);
+  return rows;
+}
+
+function renderWeekFill(t, w){
+  const out = document.getElementById("recWOut");
+  const rows = weekCandidates(t, w);
+  const L = lineupOf(w, t);
+  const openSlots = SLOTS.filter(s => !L[s.key]);
+  const taken = SLOTS.filter(s => L[s.key]);
+  if(!rows.length){
+    out.innerHTML = '<p class="rec-note">The ledger has no scores on record for week ' + w +
+      '. Nothing to offer — that week was never banked.</p>';
+    return;
+  }
+  if(!openSlots.length){
+    out.innerHTML = '<p class="rec-note">Week ' + w + ' is already full for ' +
+      esc(TEAMS[t].owner) + '. Clear a slot first if you want to change it.</p>';
+    return;
+  }
+  const opts = '<option value="">—</option>' +
+    openSlots.map(s=>'<option value="'+s.key+'">'+esc(s.label)+'</option>').join("");
+  out.innerHTML =
+    '<p class="rec-note">Week ' + w + ', ' + esc(TEAMS[t].owner) + ' — <b>' + openSlots.length +
+    '</b> empty slot' + (openSlots.length===1?"":"s") + ' to fill' +
+    (taken.length ? ', ' + taken.length + ' already filled' : "") +
+    '. Pick the men he actually started; their scores are already on record.</p>' +
+    '<table class="rec"><thead><tr><th>Player</th><th>Pos</th><th class="n">Pts</th><th>Slot</th></tr></thead><tbody>' +
+    rows.map((r,i)=>
+      '<tr data-row="'+i+'"><td>' +
+      (r.own ? esc(r.name)
+             : '<input class="namefix" value="'+esc(r.name)+'" aria-label="Correct the spelling">' +
+               ' <span class="rec-orphan">not on a roster</span>') +
+      '</td><td>' + esc(r.pos || "—") + (r.tm ? " " + esc(r.tm) : "") +
+      '</td><td class="n">' + r.pts + '</td>' +
+      '<td><select class="slotsel" data-slot-for="'+i+'" aria-label="Slot for '+esc(r.name)+'">' +
+      opts + '</select></td></tr>').join("") +
+    '</tbody></table>' +
+    '<button class="mini solid" id="recWApply">Fill the slots I picked</button>';
+
+  let wfWarned = false;
+  document.getElementById("recWApply").addEventListener("click", ()=>{
+    const picks = [];
+    const used = new Set();
+    let clash = "";
+    out.querySelectorAll("select.slotsel").forEach(sel=>{
+      if(!sel.value) return;
+      const i = Number(sel.getAttribute("data-slot-for"));
+      const tr = out.querySelector('tr[data-row="'+i+'"]');
+      const fix = tr && tr.querySelector("input.namefix");
+      const nm = fix ? fix.value.trim() : rows[i].name;
+      if(!nm) return;
+      if(used.has(sel.value)) clash = sel.value;
+      used.add(sel.value);
+      picks.push({ slot: sel.value, name: nm, pts: rows[i].pts });
+    });
+    if(clash){
+      flashStatus("Two men are set to the same slot (" + clash + "). Pick one.");
+      return;
+    }
+    if(!picks.length){ flashStatus("Nobody picked yet."); return; }
+    /* A wrong slot among eighteen dropdowns is easy to do. Say so once, but do
+       not refuse: ESPN mislabels tight ends, so a real line can look wrong. */
+    if(!wfWarned){
+      const odd = picks.filter(x=>{
+        const sl = SLOTS.find(s=>s.key===x.slot);
+        const r  = rows.find(y=>y.name===x.name || prettyName(ESPN.normName(y.name))===x.name);
+        return sl && r && r.pos && !sl.takes.includes(r.pos);
+      });
+      if(odd.length){
+        wfWarned = true;
+        flashStatus(odd.length + (odd.length===1?" man is":" men are") +
+          " in a slot his position does not suit (" +
+          odd.map(x=>x.name + " at " + x.slot).join(", ") +
+          "). Click again to fill it anyway.");
+        return;
+      }
+    }
+    picks.forEach(({slot, name, pts:v})=>{
+      lineupOf(w, t)[slot] = name;
+      ptsOf(w, t)[slot] = v;
+      manualOf(w, t)[slot] = true;
+    });
+    saveAll(t);
+    renderMatchups();
+    const total = Math.round(picks.reduce((a,x)=>a+x.pts,0) * 10) / 10;
+    out.innerHTML = '<p class="rec-note"><b>Filled ' + picks.length + ' slot' +
+      (picks.length===1?"":"s") + '</b> in week ' + w + ' for ' + esc(TEAMS[t].owner) +
+      ', worth <b>' + total + '</b> points. The result for that week has been worked out again.</p>';
+  });
+}
+
+function wireRecovery(){
+  const bar = document.getElementById("recBar");
+  if(!bar) return;
+  const team = document.getElementById("recTeam");
+  const slot = document.getElementById("recSlot");
+  team.innerHTML = TEAMS.map((t,i)=>'<option value="'+i+'">'+esc(t.owner)+'</option>').join("");
+  slot.innerHTML = SLOTS.map(s=>'<option value="'+s.key+'">'+esc(s.label)+'</option>').join("");
+
+  document.getElementById("recFind").addEventListener("click", ()=>{
+    const t = Number(team.value);
+    const name = document.getElementById("recName").value.trim();
+    if(!name){ document.getElementById("recName").focus(); return; }
+    renderRecovery(recoveryScan(t, name, slot.value), t, name, slot.value);
+  });
+  const wTeam = document.getElementById("recWTeam");
+  const wWeek = document.getElementById("recWeek");
+  wTeam.innerHTML = team.innerHTML;
+  wWeek.innerHTML = Array.from({length:17}, (_,i)=>
+    '<option value="'+(i+1)+'">Week '+(i+1)+'</option>').join("");
+  document.getElementById("recWFind").addEventListener("click", ()=>{
+    renderWeekFill(Number(wTeam.value), Number(wWeek.value));
+  });
+
+  document.getElementById("recClose").addEventListener("click", ()=>{
+    bar.hidden = true;
+    document.getElementById("recOut").innerHTML = "";
+    document.getElementById("recWOut").innerHTML = "";
+  });
+  const open = document.getElementById("recOpen");
+  if(open) open.addEventListener("click", ()=>{
+    paintRecovery();
+    bar.hidden = !bar.hidden;
+    if(!bar.hidden) document.getElementById("recName").focus();
+  });
+}
+
+/* offer it only in repair mode, and refresh the suggestions when it opens */
+function paintRecovery(){
+  const bar = document.getElementById("recBar");
+  const btn = document.getElementById("recOpen");
+  if(!bar || !btn) return;
+  btn.hidden = !scoresUnlocked;
+  if(!scoresUnlocked){
+    bar.hidden = true;
+    document.getElementById("recOut").innerHTML = "";
+    document.getElementById("recWOut").innerHTML = "";
+  }
+  const wWeek = document.getElementById("recWeek");
+  if(wWeek && currentNflWeek){
+    const last = Math.max(1, currentNflWeek - 1);
+    wWeek.innerHTML = Array.from({length:last}, (_,i)=>
+      '<option value="'+(i+1)+'">Week '+(i+1)+'</option>').join("");
+  }
+  const dl = document.getElementById("recNames");
+  if(dl) dl.innerHTML = orphanLedgerNames()
+    .map(([k,n])=>'<option value="'+esc(k)+'">'+n+' week'+(n===1?"":"s")+' on record</option>').join("");
 }
 
 function wireScoreLock(){
@@ -4813,6 +5106,7 @@ Store.detect().then(loadBook).then(loadStats).then(loadSchedule).then(()=>{
   wireTheme();
   loadTheme();
   wireLive();
+  wireRecovery();
   wireLocks();
   wireScoreLock();
   renderLiveBar();
